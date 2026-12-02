@@ -1,0 +1,6 @@
+network:
+  ethernets:
+    enp6s18:
+      dhcp4: true
+      dhcp-identifier: mac
+  version: 2
