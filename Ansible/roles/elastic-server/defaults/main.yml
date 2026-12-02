@@ -1,0 +1,8 @@
+elastic_series: 9.x
+elastic_host: 0.0.0.0
+elastic_port: 9200
+fleet_port: 8220
+fleet_server_version: 1.6.1
+kibana_host: 0.0.0.0
+kibana_port: 5601
+kibana_encryption_key: changemechangemechangemechangemechangemechangemechangeme
