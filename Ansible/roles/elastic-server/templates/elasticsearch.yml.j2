@@ -1,0 +1,17 @@
+path:
+  data: /var/lib/elasticsearch
+  logs: /var/log/elasticsearch
+
+network.host: {{ elastic_host }}
+transport.host: {{ elastic_host }}
+http.port: {{ elastic_port }}
+xpack.security:
+  enabled: true
+  enrollment:
+    enabled: true
+  transport:
+    ssl:
+      enabled: true
+      verification_mode: none
+
+

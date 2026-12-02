@@ -1,0 +1,228 @@
+---
+- name: Add Elastic GPG Key
+  ansible.builtin.shell: 
+    cmd: wget -qO - https://artifacts.elastic.co/GPG-KEY-elasticsearch | sudo gpg --dearmor -o /usr/share/keyrings/elasticsearch-keyring.gpg
+    creates: /usr/share/keyrings/elasticsearch-keyring.gpg
+
+- name: Add Elastic Repo
+  ansible.builtin.deb822_repository:
+    name: "elastic-{{ elastic_series }}"
+    types: deb
+    signed_by: /usr/share/keyrings/elasticsearch-keyring.gpg 
+    uris: "https://artifacts.elastic.co/packages/{{ elastic_series }}/apt"
+    suites: stable
+    components:
+      - main
+
+# Install Packages
+
+- name: Install Elasticsearch
+  ansible.builtin.apt:
+    update_cache: true
+    name: elasticsearch
+
+- name: Install Kibana
+  ansible.builtin.apt:
+    name: kibana
+
+# - name: Install Elastic Config
+#   ansible.builtin.template:
+#     src: elasticsearch.yml.j2
+#     dest: /etc/elasticsearch/elasticsearch.yml
+#     owner: root
+#     group: elasticsearch
+
+
+# Start Elasticsearch, kicking off auto secure setup
+
+- name: Start/Enable Elasticsearch Systemd Service
+  ansible.builtin.systemd:
+    daemon-reload: true
+    name: elasticsearch
+    state: started
+    enabled: true
+
+# Kibana Setup
+
+- name: Generate Kibana Secret
+  ansible.builtin.set_fact:
+    kibana_encryption_key: "{{ lookup('ansible.builtin.password', '/dev/null', length=32) }}"
+
+- name: Install Kibana Config
+  ansible.builtin.template:
+    src: kibana.yml.j2
+    dest: /etc/kibana/kibana.yml
+    owner: root
+    group: kibana
+
+- name: Reset elastic user password
+  ansible.builtin.shell:
+    cmd: /usr/share/elasticsearch/bin/elasticsearch-reset-password -u elastic
+    stdin: "y"
+  register: ep
+
+- name: Print Elastic Password
+  ansible.builtin.debug:
+    msg: "elastic password: {{ ep.stdout.split(': ')[1] }}"
+
+- name: Set elastic password
+  ansible.builtin.set_fact:
+    elastic_password: "{{ ep.stdout.split(': ')[-1].strip() }}"
+
+- name: Create Kibana Enrollment Token
+  ansible.builtin.shell:
+    cmd: /usr/share/elasticsearch/bin/elasticsearch-create-enrollment-token -s kibana
+  register: kibana_token
+
+- name: Enroll Kibana in Elastic
+  ansible.builtin.shell:
+    cmd: /usr/share/kibana/bin/kibana-setup -t {{ kibana_token.stdout }}
+
+- name: Start/Enable Kibana Systemd Service
+  ansible.builtin.systemd:
+    daemon-reload: true
+    name: kibana
+    state: restarted
+    enabled: true
+
+
+- name: Create Fleet Server Host
+  ansible.builtin.uri:
+    url: http://localhost:5601/api/fleet/fleet_server_hosts
+    method: POST
+    user: elastic
+    password: "{{ elastic_password }}"
+    force_basic_auth: true
+    headers:
+      kbn-xsrf: "true"
+    body_format: json
+    body:
+      host_urls: ["https://{{ ansible_facts['default_ipv4']['address'] }}:{{ fleet_port }}"]
+      is_default: true
+      name: "Fleet Server"      
+  register: create_fleet_server
+  until: create_fleet_server.status == 200
+  retries: 10
+  delay: 10
+
+# These are kept here in the hopes that the API bug that prevented full automation
+# will be fixed. For now, Fleet Server setup must be done through the Kibana UI
+
+# - name: Create Agent Policy
+#   ansible.builtin.uri:
+#     url: http://localhost:5601/api/fleet/agent_policies?sys_monitoring=true
+#     method: POST
+#     user: elastic
+#     password: "{{ elastic_password }}"
+#     force_basic_auth: true
+#     headers:
+#       kbn-xsrf: "true"
+#     body_format: json
+#     body:
+#       name: Fleet Server Policy
+#       description: Fleet Server Policy
+#       namespace: default
+#       monitoring_enabled: ["logs", "metrics"]
+#   register: create_agent_policy
+#   until: create_agent_policy.status == 200
+#   retries: 10
+#   delay: 10
+
+# - name: Set Policy Name
+#   ansible.builtin.set_fact:
+    # fleet_server_policy: "{{ create_agent_policy.json.item.id }}" 
+    # fleet_server_policy: fleet-server-policy
+
+# - name: Create Package Policy
+#   ansible.builtin.uri:
+#     url: http://localhost:5601/api/fleet/package_policies
+#     method: POST
+#     user: elastic
+#     password: "{{ elastic_password }}"
+#     force_basic_auth: true
+#     headers:
+#       kbn-xsrf: "true"
+#     body_format: json
+#     body:
+#       policy_ids: 
+#         - "{{ fleet_server_policy }}"
+#       package:
+#         name: fleet_server
+#         version: "{{ fleet_server_version }}"
+#       name: fleet_server
+#       description: ""
+#       namespace: default
+#       inputs:
+#         - enabled: true
+#           type: regular
+#           vars:
+#             host: "{{ ansible_facts['default_ipv4']['address'] }}"
+#             port: ["{{ fleet_port }}"]
+#             custom: ""
+#           streams: {}
+#   register: create_package_policy
+  # until: create_package_policy.status == 200
+  # retries: 3
+  # delay: 10
+
+# - name: Create Fleet Enrollment token
+#   ansible.builtin.uri:
+#     url: "http://localhost:{{ elastic_port }}/_security/service/elastic/fleet-server/credential/token"
+#     method: POST
+#     user: elastic
+#     password: "{{ elastic_password }}"
+#     force_basic_auth: true
+#     headers:
+#       kbn-xsrf: "true"
+#     body_format: json
+#     body:
+#       remote: true
+#   register: enrollment_token
+#   until: enrollment_token.status == 200
+#   retries: 10
+#   delay: 10
+
+# - name: Set Fleet Enrollment Token
+#   ansible.builtin.set_fact:
+#     fleet_server_enrollment_token: "{{ enrollment_token.json.token.value }}" 
+    
+# - name: Get Elastic Version
+#   ansible.builtin.shell:
+#     cmd: "/usr/share/elasticsearch/bin/elasticsearch -V"
+#   register: elastic_version_out
+
+# - name: Set Elastic Version
+#   ansible.builtin.set_fact:
+#     elastic_version: "{{ elastic_version_out.stdout.split(',')[0].split(' ')[1] }}"
+
+
+# - name: Download Elastic Agent Tarball
+#   ansible.builtin.get_url:
+#     url: "https://artifacts.elastic.co/downloads/beats/elastic-agent/elastic-agent-{{ elastic_version }}-linux-x86_64.tar.gz"
+#     dest: /tmp/elastic-agent.tar.gz
+
+# - name: Extract Agent Tarball
+#   ansible.builtin.unarchive:
+#     src: /tmp/elastic-agent.tar.gz
+#     dest: /tmp
+#     remote_src: true
+
+# - name: Install Agent as Fleet Server
+#   ansible.builtin.shell:
+#     chdir: "/tmp/elastic-agent-{{ elastic_version }}-linux-x86_64"
+#     cmd: >
+#       ./elastic-agent install
+#       -i -n -f
+#       --fleet-server-es=https://{{ ansible_facts['default_ipv4']['address'] }}:{{ elastic_port }}
+#       --fleet-server-service-token={{ fleet_server_enrollment_token }}
+#       --fleet-server-policy={{ fleet_server_policy }}
+#       --fleet-server-es-insecure
+#   # no_log: true
+
+# - name: Remove temp files
+#   ansible.builtin.file:
+#     path: "{{ item }}"
+#     state: absent
+#   loop:
+#     - "/tmp/elastic-agent-{{ elastic_version }}-linux-x86_64"
+#     - "/tmp/elastic-agent.tar.gz"
